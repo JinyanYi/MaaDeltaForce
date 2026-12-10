@@ -34,7 +34,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="使用 MaaFramework 后台截图并输出 720p OCR 坐标（支持 prod / dev 隔离）")
     parser.add_argument("tag", nargs="?", default="screen", help="截图命名前缀（如 mode_select / lobby / popup）")
     parser.add_argument("--env", choices=["prod", "dev"], default="prod", help="环境：prod 默认 Win32，dev 默认 CDP 9229")
-    parser.add_argument("--controller", choices=["cloud", "cdp", "native"], default=None, help="覆盖控制器类型")
+    parser.add_argument("--controller", choices=["cloud", "cdp", "native", "iphone"], default=None, help="覆盖控制器类型")
     parser.add_argument("--cdp-port", type=int, default=9229, help="CDP 调试端口 (默认: 9229)")
     parser.add_argument("--no-ocr", action="store_true", help="仅截图，不运行全屏 OCR 扫描")
     args = parser.parse_args()
@@ -51,6 +51,14 @@ def main() -> int:
     if ctrl_mode == "cdp":
         print(f"[Capture][{args.env.upper()}] 通过 CDP 连接 127.0.0.1:{args.cdp_port}")
         ctrl = CdpCloudController(host="127.0.0.1", port=args.cdp_port)
+    elif ctrl_mode == "iphone":
+        from agent.iphone_mirroring import create_mirror_controller
+
+        try:
+            ctrl = create_mirror_controller()
+        except RuntimeError as exc:
+            print(f"[Capture] {exc}", file=sys.stderr)
+            return 1
     elif ctrl_mode == "cloud":
         win_regex = r"^DeltaForce CloudShell \[DEV\]$" if args.env == "dev" else r"^DeltaForce CloudShell$"
         hwnd, cls, title = find_target_hwnd(r"^MaaEnd\.CloudShell$", win_regex)

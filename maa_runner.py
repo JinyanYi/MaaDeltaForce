@@ -27,6 +27,8 @@ from maa.tasker import Tasker
 from maa.toolkit import Toolkit
 
 from agent.actions import BlackSiteCraftOrchestrator, BlackSiteFetchProfitsAction
+from agent.craft_service import DEPARTMENTS
+from agent.profit_service import fetch_best_hourly_plan, print_profit_plan
 from cdp_controller import CdpCloudController
 
 
@@ -248,6 +250,14 @@ def create_controller(args: argparse.Namespace):
         return ctrl
 
     ctrl_mode = args.controller or ("cdp" if args.env == "dev" else "cloud")
+    if ctrl_mode == "iphone":
+        from agent.iphone_mirroring import create_mirror_controller
+
+        live = args.profit and not args.dry_run
+        return create_mirror_controller(
+            interactive=live or (bool(args.iphone_preview) and not args.dry_run),
+            reconnect=live and not args.no_auto_launch,
+        )
     should_auto_launch = (
         args.task in AUTO_LAUNCH_TASKS
         and not args.dry_run
@@ -308,6 +318,25 @@ def create_controller(args: argparse.Namespace):
     return ctrl
 
 
+def run_profit_report(level: str, refresh_interval: int | None) -> int:
+    try:
+        while True:
+            try:
+                plan = fetch_best_hourly_plan(level=level)
+                print_profit_plan(plan)
+            except Exception as exc:
+                print(f"[ProfitPlan] 本轮行情获取失败: {exc}", file=sys.stderr)
+                if refresh_interval is None:
+                    return 1
+
+            if refresh_interval is None:
+                return 0
+            print(f"[ProfitPlan] {refresh_interval} 秒后刷新，按 Ctrl+C 停止")
+            time.sleep(refresh_interval)
+    except KeyboardInterrupt:
+        return 130
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
@@ -324,7 +353,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--controller",
-        choices=["cloud", "cdp", "native"],
+        choices=["cloud", "cdp", "native", "iphone"],
         default=None,
         help="控制器类型（留空则 prod 默认 cloud，dev 默认 cdp）",
     )
@@ -343,13 +372,43 @@ def main() -> int:
     parser.add_argument("--sync-user-config", action="store_true", help="配合 BlackSiteFetchProfitsEntry 将 Top1 同步写入 user_config.yaml")
     parser.add_argument("--dry-run", action="store_true", help="仅识别状态，不执行点击与制造")
     parser.add_argument("--loop", action="store_true", help="持续循环挂机模式（含后台保活）")
-    parser.add_argument("--keepalive", type=int, default=180, help="云游戏保活间隔秒数 (默认: 180)")
+    parser.add_argument("--keepalive", type=int, default=180, help="云游戏保活或 iPhone 循环检查的间隔秒数 (默认: 180)")
     parser.add_argument("--no-auto-exit", action="store_true", help="循环等待期间不自动退出云游戏（保持在线保活）")
-    parser.add_argument("--no-auto-launch", action="store_true", help="未检测到云游戏外壳时不自动拉起浏览器")
+    parser.add_argument("--no-auto-launch", action="store_true", help="禁用云游戏外壳自动启动或 iPhone 镜像主动重连")
     parser.add_argument("--save-draw", action="store_true", help="强制开启 MaaFramework 识别可视化调试图")
     parser.add_argument("--no-save-draw", action="store_true", help="强制关闭识别可视化调试图")
     parser.add_argument("--test-image", default="", help="使用本地静态截图离线验证 Pipeline 与 OCR")
+    parser.add_argument("--iphone-preview", choices=DEPARTMENTS, help="从手游特勤处总览点进指定工位")
+    parser.add_argument("--iphone-recipe", help="查找并预览工位中的指定配方（完整名称）")
     args = parser.parse_args()
+    if args.controller == "iphone" and args.task == "BlackSiteFetchProfitsEntry":
+        if args.iphone_preview or args.iphone_recipe or args.test_image or args.sync_user_config:
+            parser.error("iPhone 行情查询不能与游戏预览、截图测试或同步用户配置同时使用")
+        if args.level not in ("all", "1", "2", "3"):
+            parser.error("--level 支持 all / 1 / 2 / 3")
+        if args.loop and args.keepalive <= 0:
+            parser.error("循环查询的 --keepalive 必须大于 0")
+        return run_profit_report(args.level, args.keepalive if args.loop else None)
+
+    if args.iphone_recipe and not args.iphone_preview:
+        parser.error("--iphone-recipe 需要 --iphone-preview")
+    if args.iphone_preview:
+        if args.controller != "iphone":
+            parser.error("--iphone-preview 需要 --controller iphone")
+        if args.test_image or args.dry_run:
+            parser.error("--iphone-preview 需要可操作的实时 iPhone 镜像")
+    if args.controller == "iphone":
+        if args.task in ("BlackSiteProfitCraftEntry", "BlackSiteProfitLoopEntry"):
+            args.profit = True
+            args.loop = args.loop or args.task == "BlackSiteProfitLoopEntry"
+        elif args.task != "BlackSiteAutoCraftEntry":
+            parser.error("iPhone 镜像仅支持工位识别、预览、收益查询和收益制造")
+        if args.sync_user_config or args.level not in ("all", "1", "2", "3"):
+            parser.error("iPhone 不同步用户配置，--level 支持 all / 1 / 2 / 3")
+        if args.loop and args.keepalive <= 0:
+            parser.error("--keepalive 必须大于 0")
+        if (args.iphone_preview or args.test_image) and (args.loop or args.profit):
+            parser.error("iPhone 预览或静态截图不能与循环或联机制造同时使用")
 
     log_dir = PROJECT_ROOT / "debug" / args.env
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -357,6 +416,9 @@ def main() -> int:
     try:
         Toolkit.init_option(str(PROJECT_ROOT))
     except (FileNotFoundError, OSError) as exc:
+        if args.controller == "iphone":
+            print(f"[iPhone] 无法加载 MaaFramework，请检查 Python 环境和 requirements.txt。{exc}", file=sys.stderr)
+            return 1
         toolkit_dll = PROJECT_ROOT / "runtime" / "Lib" / "site-packages" / "maa" / "bin" / "MaaToolkit.dll"
         if (PROJECT_ROOT / "runtime").is_dir() and not toolkit_dll.is_file():
             print(
@@ -371,6 +433,13 @@ def main() -> int:
             )
         return 1
     Tasker.set_log_dir(str(log_dir))
+    if args.controller == "iphone":
+        from agent.iphone_runner import run_iphone
+
+        Tasker.set_save_draw(False)
+        Tasker.set_save_on_error(False)
+        return run_iphone(args, PROJECT_ROOT, _connect_controller_with_checks)
+
     save_draw = (args.env == "dev" or args.save_draw) and not args.no_save_draw
     Tasker.set_save_draw(save_draw)
     Tasker.set_save_on_error(True)
