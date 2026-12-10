@@ -139,6 +139,7 @@
 
 ## 💻 开发者指南
 
+<!-- source-only:start -->
 ### macOS 与 iPhone 镜像（实验性命令行支持）
 
 在 Mac 上先设置好 [iPhone 镜像](https://support.apple.com/zh-cn/120421)，登录手游并打开简体中文的特勤处总览。当前仅标定了镜像窗口短边缩放到 720 后为 **1408 × 720** 的横屏布局。脚本需要运行它的终端有屏幕录制权限，正式操作还需要辅助功能权限。请保持 Mac 唤醒、iPhone 锁定，操作时脚本会将镜像切到前台并使用鼠标。
@@ -156,6 +157,7 @@ python3 -m venv .venv
 
 只查工位可运行 `.venv/bin/python maa_runner.py --controller iphone`。只查行情可追加 `--task BlackSiteFetchProfitsEntry --level 3`。真实领取、付款、开工和断线恢复仍需在相应界面验证，移动端 UI 更新可能导致识别失败。
 
+<!-- source-only:end -->
 如果你想从源码运行、二次开发或自行构建 Windows 便携包，可以展开下方说明：
 
 <details>
